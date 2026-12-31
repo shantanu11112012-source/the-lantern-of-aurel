@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>The Lantern of Aurel</title>
+<meta name="claude:search" content="A side-scrolling story adventure in a ruined floating kingdom. Run, jump, strike wisps, solve rune puzzles, collect memories and make choices across five chapters with three endings. Part II is a first-person mystery in a sunken temple city.">
+<link href="https://fonts.googleapis.com/css2?family=Marcellus&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;color-scheme:dark;--ink:#120f2b;--gold:#ffc66b;--rune:#5ff0d0;--text:#fbeedb;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0}
+body{background:#05040d;color:var(--text);font:16px Marcellus,Georgia,serif;display:flex;align-items:center;justify-content:center;touch-action:none;user-select:none;overflow:hidden}
+#stage{position:relative;width:960px;height:540px;flex:none}
+canvas{display:block}
+.hud{position:absolute;text-shadow:0 2px 6px #000;pointer-events:none}
+.box{position:absolute;left:60px;right:60px;bottom:18px;background:#120f2bee;border:1px solid var(--gold);border-radius:4px 22px;padding:14px;display:none;gap:16px;font-size:19px;line-height:1.45}
+button{font:inherit;color:var(--text);background:#2c2455cc;border:1px solid var(--gold);border-radius:8px;padding:8px 14px;margin:8px 8px 0 0;cursor:pointer}
+#log{top:60px;bottom:auto;left:220px;right:220px;flex-direction:column;gap:6px;font-size:16px}
+#touch{display:none}@media(pointer:coarse){#touch{display:block}}
+#touch button{position:absolute;bottom:40px;width:74px;height:74px;margin:0;opacity:.7}
+</style></head><body>
+<div id="stage"><canvas id="c" width="960" height="540"></canvas>
+<div class="hud" id="hp" style="left:16px;top:12px;font-size:24px;color:var(--gold)"></div>
+<div class="hud" id="ch" style="right:16px;top:14px"></div>
+<div class="hud" id="q" style="left:16px;bottom:10px"></div>
+<div class="hud" style="right:16px;bottom:10px;opacity:.7;font-size:13px">A D move, W or Space jump (twice), J strike, E use, Q log</div>
+<div id="touch"><button data-k="a" style="left:16px">◀</button><button data-k="d" style="left:100px">▶</button><button data-k="e" style="right:184px">Use</button><button data-k="j" style="right:100px">Strike</button><button data-k="w" style="right:16px">Jump</button></div>
+<div class="box" id="dlg"><canvas id="face" width="90" height="90"></canvas><div style="flex:1"><b id="who" style="color:var(--gold)"></b><div id="say"></div><div id="opts"></div></div></div>
+<div class="box" id="log"></div></div>
+<script>
+const $=i=>document.getElementById(i),g=$('c').getContext('2d');
+function fit(){const s=Math.min(innerWidth/960,innerHeight/540);$('stage').style.transform=`scale(${s})`;$('stage').style.margin=`${(540*s-540)/2}px ${(960*s-960)/2}px`}
+addEventListener('resize',fit);fit();
+// name, sky top, sky low, land, accent, particle, rune order, quest, memory
+const CH=[
+['I. The Breaking Bridge','#1b1740','#e8805a','#2b2146','#ffc66b','ember',[0,1,2],'Outrun the collapse and open the sun gate.','“The crown holds the islands up. It also eats whoever wears it.” (Queen Isolde)'],
+['II. The Drowned Gardens','#062b3a','#3fae9b','#0e3b3a','#8dffb0','firefly',[2,0,1],'Cross the gardens and wake the water gate.','A child’s drawing: a queen and a small courier sharing one lantern.'],
+['III. The Bell Foundry','#240b1c','#c2462e','#3a1a22','#ff8a4a','ember',[1,2,0],'Relight the foundry runes.','The crown was forged for many hands. One king melted the other handles off.'],
+['IV. The Storm Spire','#090d24','#4a5b8c','#1c2442','#9fd0ff','rain',[2,1,0],'Climb through the storm.','Isolde wrote: “Wren, if I fade, do not take my place alone.”'],
+['V. The Crown Heart','#3b2a66','#ffd9a0','#4a3663','#fff0b8','firefly',[1,0,2],'Reach the Crown Heart.','You remember: you were her daughter, sent away to stay safe.']];
+const SYM=['☀','☾','✦'],L=3600;
+let S={ch:0,x:80,frags:[],f:{},seen:{}},P,W,keys={},t=0,cam=0,queue=[],open=false,logOn=false,parts=[],slash=0;
+const save=()=>{try{localStorage.setItem('aurel',JSON.stringify(S))}catch(e){}};
+function load(ch,x){S.ch=ch;S.x=x;
+ const seg=[[0,620,440],[730,330,420],[1170,300,390],[1580,420,440],[2110,280,400],[2500,1100,440]].map(a=>a.slice());
+ if(ch%2)seg[2][2]=440,seg[4][2]=370;
+ W={seg:seg.concat([[2660,110,340],[2990,110,340],[850,90,300+ch*8]]),
+ foes:[900,1300,1750,2250,2450].slice(0,2+ch).map((x,i)=>({x,y:330,h:x,i,dead:0})),
+ runes:[[2715,310],[2870,410],[3045,310]],lit:0,open:false,fall:ch==0&&x<500?-260:-9999};
+ P={x,y:200,vx:0,vy:0,face:1,j:0,hp:5,inv:0};if(ch==1&&S.f.mercy===false)W.open=true;cam=Math.max(0,x-360);parts=[];save()}
+function talk(lines){queue.push(...lines);if(!open)next()}
+function next(){const l=queue.shift();open=!!l;$('dlg').style.display=l?'flex':'none';keys={};if(!l)return;
+ const [who,text,opts,mood]=l;$('who').textContent=who;$('say').textContent=text;portrait(who,mood);
+ $('opts').innerHTML='';(opts||[['Continue',()=>{}]]).forEach(([n,fn],i)=>{const b=document.createElement('button');b.textContent=opts?`${i+1}. ${n}`:n;b.onclick=e=>{e.stopPropagation();fn();save();next()};$('opts').append(b)})}
+function portrait(n,m){const c=$('face').getContext('2d'),col={Wren:['#e0a57e','#7a2f45'],Pip:['#5ff0d0','#1d6b73'],Odran:['#b9c2d6','#555f7d'],Vale:['#d9cbe8','#3b2160'],Isolde:['#ffe2a8','#b47a2b']}[n]||['#888','#333'];
+ const o=(x,y,r,f)=>{c.fillStyle=f;c.beginPath();c.arc(x,y,r,0,7);c.fill()};
+ c.fillStyle=col[1];c.fillRect(0,0,90,90);o(45,100,36,'#120f2b');o(45,42,29,col[1]);o(45,48,23,col[0]);
+ o(36,46,3.5,'#120f2b');o(54,46,3.5,'#120f2b');c.strokeStyle='#120f2b';c.lineWidth=2.5;c.beginPath();
+ if(m=='sad')c.arc(45,67,7,3.6,5.8);else if(m=='happy')c.arc(45,56,9,.4,2.7);else{c.moveTo(39,61);c.lineTo(51,61)}c.stroke();
+ if(n=='Isolde'){c.fillStyle='#ffc66b';c.fillRect(27,17,36,7);[27,42,57].forEach(x=>c.fillRect(x,8,6,10))}}
+function intro(){const i=S.ch;const k='i'+i;if(S.seen[k])return;S.seen[k]=1;
+ talk([
+ [['Pip','RUN, Wren! The bridge is going!',0,'sad'],['Wren','Then keep your light ahead of me.']],
+ [['Pip','Gardens, sunk in their own fountains. Someone down there is calling.']],
+ [['Wren','The bells are cold. They rang the day I left.',0,'sad']],
+ [['Vale','Little courier. The storm answers to me. Turn back.']],
+ [['Isolde','You came. The crown is nearly done with me.',0,'sad']]][i])}
+function events(){
+ if(S.ch==1&&P.x>1620&&S.f.mercy===undefined&&!open)talk([['Odran','The roots have me. Free me, or take my key and hurry on.',[
+  ['Cut him free',()=>{S.f.mercy=true;talk([['Odran','I swore to guard the crown. Now I guard you.',0,'happy']])}],
+  ['Take the key',()=>{S.f.mercy=false;W.open=true;talk([['Odran','So the courier only delivers herself.',0,'sad']])}]],'sad']]);
+ if(S.ch==3&&P.x>1620&&S.f.vale===undefined&&!open)talk([['Vale','I raised this storm to keep her heirs away. The crown kills them. Will you hear me?',[
+  ['Listen to Vale',()=>{S.f.vale=true;talk([['Vale','Then know this: no one should wear it alone.',0,'sad']])}],
+  ['Refuse him',()=>{S.f.vale=false;talk([['Vale','Stubborn. Exactly like your mother.']])}]]]])}
+function finale(){const share=S.frags.length>=4&&(S.f.mercy||S.f.vale);
+ const end=(n,a)=>()=>{S.done=n;talk([...a,['Pip',`Ending: ${n}. Memories found: ${S.frags.length} of 5.`,[['Play again',()=>{S={ch:0,x:80,frags:[],f:{},seen:{}};load(0,80);intro()}]]]])};
+ const o=[['Wear the crown',end('The Lonely Sun',[['Wren','The islands rise. I can already feel it taking my name.',0,'sad']])],
+ ['Break the crown',end('Gentle Fall',[['Isolde','Then let them land. People can build on the ground.',0,'happy']])]];
+ if(share)o.push(['Share it among many',end('Many Hands',[[S.f.mercy?'Odran':'Vale','I will take a handle.',0,'happy'],['Isolde','A kingdom held together. Welcome home, daughter.',0,'happy']])]);
+ talk([['Isolde',S.f.vale?'Vale told you the truth. Choose.':'The sky is falling, Wren. Choose.',o]])}
+function use(){
+ W.runes.forEach((r,i)=>{if(!W.open&&Math.hypot(P.x-r[0],P.y-r[1])<60){const o=CH[S.ch][6];
+  if(o[W.lit]==i){W.lit++;burst(r[0],r[1],'#5ff0d0');if(W.lit==3){W.open=true;talk([['Pip','The gate is open!',0,'happy']])}}
+  else if(!o.slice(0,W.lit).includes(i)){W.lit=0;talk([['Pip','The runes went dark. Read the mural before the runes, left to right.']])}}})}
+function burst(x,y,c){for(let i=0;i<22;i++)parts.push({x,y,vx:Math.random()*6-3,vy:Math.random()*6-4,l:40,c})}
+function hurt(){if(P.inv>0)return;P.hp--;P.inv=70;P.vy=-6;if(P.hp<1)load(S.ch,S.x)}
+function step(){t++;if(open||logOn||S.done)return;
+ const d=(keys.d?1:0)-(keys.a?1:0);P.vx+=(d*4.6-P.vx)*.3;if(d)P.face=d;
+ P.vy=Math.min(P.vy+.5,12);const py=P.y;P.x=Math.max(20,P.x+P.vx);P.y+=P.vy;
+ if(!W.open&&P.x>3250)P.x=3250;
+ for(const[x,w,y]of W.seg)if(P.x>x&&P.x<x+w&&P.vy>=0&&py<=y&&P.y>=y&&x+w>W.fall){P.y=y;P.vy=0;P.j=0}
+ if(P.y>620){P.hp--;if(P.hp<1)load(S.ch,S.x);else{const h=P.hp;load(S.ch,S.x);P.hp=h}}
+ if(W.fall>-9999&&W.fall<1500){W.fall+=1.7;if(P.x<W.fall)load(0,S.x)}
+ P.inv--;slash--;
+ for(const f of W.foes){if(f.dead)continue;f.x=f.h+Math.sin(t/60+f.i)*70;f.y=355+Math.sin(t/25+f.i)*30;
+  const dx=f.x-P.x,dy=f.y-(P.y-22);
+  if(slash>0&&dx*P.face>-10&&Math.abs(dx)<75&&Math.abs(dy)<55){f.dead=1;burst(f.x,f.y,'#c58cff')}
+  else if(Math.hypot(dx,dy)<28)hurt()}
+ if(P.x>1590&&S.x<1590){S.x=1600;P.hp=5;burst(1630,400,'#ffc66b');save()}
+ if(Math.abs(P.x-900)<50&&P.y<340&&!S.frags.includes(S.ch)){S.frags.push(S.ch);save();talk([['Wren',CH[S.ch][8]]])}
+ events();
+ if(P.x>L-70&&!open){if(S.ch<4){load(S.ch+1,80);intro()}else{P.x=L-80;finale()}}}
+function R(x,y,w,h,c){g.fillStyle=c;g.fillRect(x,y,w,h)}
+function glow(x,y,r,c){g.save();g.shadowColor=c;g.shadowBlur=24;g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill();g.restore()}
+function txt(s,x,y,n,c){g.fillStyle=c;g.font=n+'px Marcellus,serif';g.textAlign='center';g.fillText(s,x,y)}
+function draw(){const[,top,low,land,acc,kind,order]=CH[S.ch];
+ cam+=(Math.max(0,Math.min(L-960,P.x-440+P.face*110))-cam)*.07;
+ const sky=g.createLinearGradient(0,0,0,540);sky.addColorStop(0,top);sky.addColorStop(1,low);R(0,0,960,540,sky);
+ glow(720-cam*.02,150,52,acc);
+ [[.12,.25,250],[.3,.45,330],[.55,.75,420]].forEach(([p,a,y],k)=>{g.globalAlpha=a;g.fillStyle=land;
+  for(let i=0;i<9;i++){const x=i*310+k*130-cam*p,h=y+Math.sin(i*7+k)*40+Math.sin(t/90+i)*5;
+   g.beginPath();g.moveTo(x,h);g.lineTo(x+170,h);g.lineTo(x+90,h+90+k*20);g.fill();
+   R(x+40+k*12,h-70-(i%3)*25,22,70+(i%3)*25,land);R(x+100,h-35,34,35,land);if(i%2)R(x+48+k*12,h-50,5,9,acc)}});
+ g.globalAlpha=1;g.save();g.translate(-cam,0);
+ for(const[x,w,y]of W.seg){if(x+w<W.fall)continue;const thin=w<=110;R(x,y,w,thin?18:130,land);R(x,y,w,5,acc);
+  if(!thin)for(let i=20;i<w;i+=70)R(x+i,y+30+(i%3)*18,30,6,'#0004')}
+ if(W.fall>-9999&&W.fall<1500)for(let i=0;i<14;i++)R(W.fall-Math.random()*90,Math.random()*540,14,14,land);
+ // shrine, memory, mural, runes, gate
+ R(1615,385,30,55,'#241d3d');glow(1630,375,S.x>=1600?11:6,'#ffc66b');
+ if(!S.frags.includes(S.ch)){const y=270+S.ch*8+Math.sin(t/20)*5;glow(900,y,9,'#fff0b8');txt('memory',900,y-18,13,'#fff')}
+ R(2520,330,110,70,'#120f2bcc');txt(order.map(i=>SYM[i]).join(' '),2575,374,30,acc);
+ W.runes.forEach(([x,y],i)=>{const on=W.open||order.slice(0,W.lit).includes(i);R(x-17,y-20,34,50,'#241d3d');if(on)glow(x,y,13,'#5ff0d0');txt(SYM[i],x,y+8,24,on?'#120f2b':'#aaa')});
+ if(!W.open){g.globalAlpha=.75;R(3265,120,22,320,acc);g.globalAlpha=1}else R(3265,100,22,30,acc);
+ if(S.ch==1&&!S.f.mercy){R(1720,395,26,45,'#b9c2d6');txt('Odran',1733,385,13,'#fff')}
+ if(S.ch==4){R(3470,385,24,55,'#ffe2a8');glow(3482,370,13,'#ffc66b')}
+ for(const f of W.foes)if(!f.dead){glow(f.x,f.y,14,'#8a4fd0');R(f.x-7,f.y-3,4,4,'#fff');R(f.x+3,f.y-3,4,4,'#fff')}
+ // Wren and Pip
+ if(P.inv<0||t%8<4){const s=Math.abs(P.vx)>1?Math.sin(t/4)*7:0;
+  R(P.x-7+s/2,P.y-14,5,14,'#120f2b');R(P.x+2-s/2,P.y-14,5,14,'#120f2b');
+  g.fillStyle='#d8455f';g.beginPath();g.moveTo(P.x,P.y-36);g.lineTo(P.x-P.face*(24+s),P.y-12);g.lineTo(P.x,P.y-14);g.fill();
+  R(P.x-9,P.y-36,18,24,'#35295f');glow(P.x,P.y-43,9,'#e0a57e');R(P.x-10,P.y-54,20,8,'#7a2f45')}
+ glow(P.x-P.face*30,P.y-58+Math.sin(t/15)*6,6,'#5ff0d0');
+ if(slash>0){g.strokeStyle='#fff6d0';g.lineWidth=6;g.beginPath();g.arc(P.x,P.y-24,48,P.face>0?-1.2:1.9,P.face>0?1.2:4.3);g.stroke()}
+ parts=parts.filter(p=>--p.l>0);for(const p of parts){p.x+=p.vx;p.y+=p.vy;R(p.x,p.y,4,4,p.c)}
+ g.restore();
+ for(let i=0;i<70;i++){const x=((i*137+(kind=='rain'?-t*3:Math.sin(t/50+i)*30)-cam*.8)%960+960)%960,
+  y=((i*89+t*(kind=='rain'?11:kind=='ember'?-.8:.15))%540+540)%540;
+  g.globalAlpha=.7;R(x,y,kind=='rain'?1.5:3,kind=='rain'?16:3,acc)}g.globalAlpha=1;
+ $('hp').textContent='♥'.repeat(Math.max(0,P.hp));$('ch').textContent=CH[S.ch][0]+` | Memories ${S.frags.length}/5`;
+ $('q').textContent=W.open?'Go east through the gate →':CH[S.ch][7]}
+function toggleLog(){logOn=!logOn;$('log').style.display=logOn?'flex':'none';
+ $('log').innerHTML='<b>Quest log</b>'+CH.slice(0,S.ch+1).map((c,i)=>`<div>${i<S.ch?'✓':'•'} ${c[7]}</div>`).join('')+'<b>Memories</b>'+(S.frags.map(i=>`<div>${CH[i][8]}</div>`).join('')||'<div>None yet. Jump to the glowing lights.</div>')+'<div>Press Q to close.</div>'}
+function press(k){if(window.fpOn)return;if(open){const b=$('opts').children;if(b.length==1&&['e',' ','enter'].includes(k))b[0].click();else if(b[+k-1])b[+k-1].click();return}
+ if(k=='q')return toggleLog();if(logOn)return;keys[k]=1;
+ if((k=='w'||k==' '||k=='arrowup')&&P.j<2){P.vy=-11;P.j++}
+ if(k=='j'&&slash<-8)slash=12;if(k=='e')use()}
+const map=k=>({arrowleft:'a',arrowright:'d'})[k]||k;
+addEventListener('keydown',e=>{const k=map(e.key.toLowerCase());if([' ','arrowup','enter'].includes(k))e.preventDefault();if(!e.repeat)press(k)});
+addEventListener('keyup',e=>keys[map(e.key.toLowerCase())]=0);
+document.querySelectorAll('#touch button').forEach(b=>{b.onpointerdown=()=>press(b.dataset.k);b.onpointerup=b.onpointercancel=b.onpointerleave=()=>keys[b.dataset.k]=0});
+let old;try{old=JSON.parse(localStorage.getItem('aurel'))}catch(e){}
+if(old&&!old.done&&(old.ch||old.x>80)){S=old;load(S.ch,S.x);talk([['Pip','I kept our place.',[['Continue journey',intro],['Start over',()=>{S={ch:0,x:80,frags:[],f:{},seen:{}};load(0,80);intro()}]]]])}else{load(0,80);intro()}
+let last=performance.now(),acc=0;
+requestAnimationFrame(function loop(n){acc+=Math.min(100,n-last);last=n;while(acc>16.6){step();acc-=16.6}draw();requestAnimationFrame(loop)});
+</script><button style="position:fixed;bottom:calc(env(safe-area-inset-bottom,0px) + 4px);left:50%;transform:translateX(-50%);z-index:9;font-size:13px;margin:0" onclick="const b=this,no=()=>b.textContent='Full screen is not available here';b.blur();if(document.fullscreenElement)document.exitFullscreen();else if(document.documentElement.requestFullscreen)document.documentElement.requestFullscreen().catch(no);else no()">Full screen</button>
+<button id="go" style="position:fixed;top:calc(env(safe-area-inset-top,0px) + 6px);left:50%;transform:translateX(-50%);z-index:9">Play Part II: The Sunken City</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+$('go').onclick=()=>{if(!window.THREE){$('go').textContent='3D engine did not load. Reload to retry.';return}
+$('go').remove();window.fpOn=1;logOn=true;
+const box=document.createElement('div');box.style.cssText='position:absolute;inset:0;z-index:5;background:#000';
+box.innerHTML='<canvas></canvas><div id="pr" class="hud" style="left:0;right:0;bottom:24px;text-align:center"></div><div id="gl" class="hud" style="left:20px;right:20px;top:54px;text-align:center"></div><div class="hud" style="left:480px;top:268px;width:4px;height:4px;background:#fff"></div><div id="m" class="box" style="flex-direction:column"></div>';$('stage').append(box);
+const T=THREE,cv=box.firstChild,R=new T.WebGLRenderer({canvas:cv,antialias:true});R.setSize(960,540);R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;
+const sc=new T.Scene(),cam=new T.PerspectiveCamera(70,16/9,.1,400);cam.rotation.order='YXZ';sc.add(cam);sc.fog=new T.FogExp2(0,.025);sc.background=new T.Color();
+const amb=new T.HemisphereLight(0x88aaff,0x221108,.55),sun=new T.DirectionalLight(0xffffff,.6);sun.castShadow=true;Object.assign(sun.shadow.camera,{left:-20,right:20,top:20,bottom:-20});sc.add(amb,sun,sun.target);
+const lamp=new T.PointLight(0xffc66b,1,14);lamp.position.set(.4,-.3,-.8);cam.add(lamp);
+const dot=document.createElement('canvas');dot.width=dot.height=64;const d=dot.getContext('2d'),gr=d.createRadialGradient(32,32,0,32,32,32);gr.addColorStop(0,'#fff');gr.addColorStop(1,'#fff0');d.fillStyle=gr;d.fillRect(0,0,64,64);const tex=new T.CanvasTexture(dot);
+function halo(c,s){const h=new T.Sprite(new T.SpriteMaterial({map:tex,color:c,blending:T.AdditiveBlending,depthWrite:false}));h.scale.set(s,s,1);return h}
+function mesh(geo,c,x,y,z,em){const m=new T.Mesh(geo,new T.MeshStandardMaterial({color:c,emissive:em||0,roughness:.85}));m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;sc.add(m);return m}
+const cube=(w,h,l,c,x,y,z,e)=>mesh(new T.BoxGeometry(w,h,l),c,x,y,z,e),ball=(c,x,y,z)=>{const m=mesh(new T.SphereGeometry(.25,16,12),c,x,y,z,c);m.add(halo(c,1.6));return m};
+// name, fog, floor, stone, glow, footstep frequency, goal, log
+const C=[
+['I. The Drowned Gate',0x0b3040,0x39555a,0x52706f,0xffb24a,900,'Carry the sunstone to the pedestal.','Diver’s log: the city did not sink. It was lowered, gently, by someone who broke a crown.'],
+['II. The Flooded Market',0x0a3a30,0x1d5a55,0x3f6b52,0x7dffc0,2200,'Two pedestals are empty. Find two stones.','A merchant’s slate: we traded in light. When the queen fell ill, prices went dark.'],
+['III. The Warden’s Hall',0x1a0c22,0x3a2b3e,0x564058,0xff5a4a,500,'Cross unseen. Stay out of the red light, then take the stone.','Guard’s note: the warden sees only what its eye touches. Columns are friends.'],
+['IV. The Bronze Library',0x2a1808,0x6b4a22,0x7a5a35,0x6fd8ff,3200,'Light the braziers as the mural shows.','Archivist’s tape: Vale did not want the crown. He wanted it to stop taking people.'],
+['V. The Heart Below',0x20184a,0x55498a,0x7a6cae,0xfff0b8,1500,'Choose what the light is for.','Isolde’s voice: whatever you choose, do not choose it alone.']];
+let S={ch:0,c:{}};try{S=JSON.parse(localStorage.getItem('aurel2'))||S}catch(e){}
+const save=()=>{try{localStorage.setItem('aurel2',JSON.stringify(S))}catch(e){}};
+const items=[],cols=[],gates=[];let held=0,filled=[0,0,0,0,0],lit=[],ch=-1,busy=false,ward,cone,done=false;
+const add=(o,type,i,x)=>items.push(Object.assign({o,type,i},x));
+C.forEach((c,i)=>{const z=-i*40,s=c[3];cube(16,1,40,c[2],0,-.5,z-20);
+ for(let k=0;k<5;k++)for(const x of[-8.5,8.5]){const h=4+((k*7+i*3)%5);cube(1.4,h,1.4,s,x,h/2,z-4-k*8);const g=halo(c[4],1.2);g.position.set(x*.9,2.5,z-4-k*8);if(k%2)sc.add(g)}
+ for(const x of[-5.5,5.5])cube(5,7,1,s,x,3.5,z-40);gates.push(cube(6,7,.6,s,0,3.5,z-40,0x221100));
+ if(i<4)cube(16,.8,.6,s,0,.4,z-14);
+ const n=cube(.6,.8,.1,0xd8c79a,i%2?5:-5,1.3,z-8,0x443311);add(n,'log',i);
+ const stone=(x,zz)=>add(ball(c[4],x,1,z+zz),'stone',i),ped=x=>add(cube(1,1,1,s,x,.5,z-35),'ped',i);
+ if(i==0){stone(5,-24);ped(0)}
+ if(i==1){stone(-6,-22);stone(6,-30);ped(-2);ped(2)}
+ if(i==2){stone(-6,-34);ped(0);for(const[x,zz]of[[-3,-19],[3,-24],[-2,-29]]){cube(1.8,4,1.8,s,x,2,z+zz);cols.push([x,z+zz,1.3])}
+  ward=ball(0xff3322,0,3,z-26);cone=new T.Mesh(new T.CircleGeometry(9,24,-Math.PI/2-.4,.8),new T.MeshBasicMaterial({color:0xff2211,transparent:true,opacity:.25,side:2,depthWrite:false}));cone.rotation.x=-Math.PI/2;sc.add(cone)}
+ if(i==3){[0x44ccff,0xff66aa,0x88ff55].forEach((col,k)=>{const x=(k-1)*4;add(cube(.8,1.2,.8,s,x,.6,z-30),'fire',k,{col})});
+  [2,0,1].forEach((k,j)=>ball([0x44ccff,0xff66aa,0x88ff55][k],(j-1)*1.2-5,3,z-37))}
+});
+[['Keep it: no one holds this alone',0],['Give it to the sea',1],['Raise it to the surface',2]].forEach(([n,k])=>add(ball([0xffc66b,0x55aaff,0xffffff][k],(k-1)*4,1.4,-190),'end',k,{n}));
+const spire=cube(4,90,4,0x222244,0,45,-240,0x332266);const sh=halo(0xfff0b8,30);sh.position.set(0,88,-240);sc.add(sh);spire.material.fog=sh.material.fog=false;
+const od=ball(0xaaccff,4,1.6,-58);add(od,'npc',1);const va=ball(0xbb88ff,-4,1.6,-138);add(va,'npc',3);
+let pos=new T.Vector3(0,0,-2),vy=0,yaw=0,pit=0,ty=0,tp=0,bob=0,step=0,keys={},look=null,mv=null,au;
+function say(text,opts){busy=true;keys={};mv=look=null;document.exitPointerLock&&document.exitPointerLock();const m=$('m');m.style.display='flex';m.textContent=text;
+ (opts||[['Continue',()=>{}]]).forEach(([n,f])=>{const b=document.createElement('button');b.textContent=n;b.onclick=()=>{m.style.display='none';busy=false;f();save()};m.append(b)})}
+function sound(f,v){au=au||new AudioContext();const n=au.createBuffer(1,3000,au.sampleRate),a=n.getChannelData(0);for(let i=0;i<3000;i++)a[i]=(Math.random()*2-1)*Math.exp(-i/500);const s=au.createBufferSource(),q=au.createBiquadFilter(),g=au.createGain();s.buffer=n;q.frequency.value=f;g.gain.value=v;s.connect(q).connect(g).connect(au.destination);s.start()}
+const open=i=>{if(gates[i].userData.open)return;gates[i].userData.open=1;sound(200,1)};
+// restore cleared chapters
+for(let i=0;i<S.ch;i++){open(i);items.filter(o=>o.i==i&&o.type=='stone').forEach(o=>o.o.visible=false)}
+pos.z=-S.ch*40-2;
+let target=null;
+function find(){const f=new T.Vector3();cam.getWorldDirection(f);let best=null,bd=3.2;for(const o of items){if(!o.o.visible)continue;const v=o.o.position.clone().sub(cam.position),l=v.length();if(l<bd&&v.normalize().dot(f)>.8){best=o;bd=l}}return best}
+function use(){const o=target;if(!o||busy)return;sound(4000,.4);
+ if(o.type=='log'){const t=C[o.i][7];if(window.speechSynthesis)speechSynthesis.speak(new SpeechSynthesisUtterance(t));say(t)}
+ if(o.type=='stone'){held++;o.o.visible=false}
+ if(o.type=='ped'&&held&&!o.full){held--;o.full=1;const b=ball(C[o.i][4],o.o.position.x,1.3,o.o.position.z);b.scale.setScalar(.8);if(++filled[o.i]==(o.i==1?2:1))open(o.i)}
+ if(o.type=='fire'&&!gates[3].userData.open){if([2,0,1][lit.length]==o.i){lit.push(o.i);const b=ball(o.col,o.o.position.x,1.6,o.o.position.z);o.flame=b;if(lit.length==3)open(3)}else{lit=[];items.forEach(q=>{if(q.flame){sc.remove(q.flame);q.flame=0}});say('The flames die. The mural at the far left shows the order, left to right.')}}
+ if(o.type=='npc'){const k=o.i==1?'a':'b';if(k in S.c)say(S.c[k]?'“You stayed with me. I will stay with you.”':'“Go on, then. You know the way alone.”');
+  else say(k=='a'?'Odran’s echo: “I have waited so long. Will you carry my name up with you?”':'Vale’s echo: “You broke my storm. Can you forgive what I did?”',[['Yes',()=>{S.c[k]=1;say('“Then you will not stand alone.”')}],['No',()=>{S.c[k]=0;say('The light dims and turns its face away.')}]])}
+ if(o.type=='end'){if(o.i==0&&!(S.c.a||S.c.b))return say('The light will not stay. No one stands with you. Choose another.');
+  done=true;say(['Ending: Many Lanterns. Those you stood by take the light with you.','Ending: Quiet Water. The city sleeps, and no crown returns.','Ending: Second Dawn. Aurel rises, and the queen’s burden rises with it.'][o.i],[['Play Part II again',()=>{done=false;S={ch:0,c:{}};save();location.reload()}]])}}
+addEventListener('keydown',e=>{const k=e.key.toLowerCase();keys[k]=1;if(k==' ')e.preventDefault();if(k=='e'&&!e.repeat)use()});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=0);
+const turn=(x,y)=>{ty-=x*.003;tp=Math.max(-1.3,Math.min(1.3,tp-y*.003))};
+addEventListener('mousemove',e=>{if(!busy&&(document.pointerLockElement==cv||e.buttons))turn(e.movementX,e.movementY)});
+cv.onclick=()=>{if(matchMedia('(pointer:fine)').matches&&cv.requestPointerLock)cv.requestPointerLock();use()};
+// touch: left half moves, right half looks
+cv.ontouchstart=e=>{for(const t of e.changedTouches){const p={id:t.identifier,x:t.clientX,y:t.clientY,x0:t.clientX,y0:t.clientY};t.clientX<innerWidth/2?mv=p:look=p}};
+cv.ontouchmove=e=>{for(const t of e.changedTouches){if(mv&&t.identifier==mv.id){mv.x=t.clientX;mv.y=t.clientY}if(look&&t.identifier==look.id){turn((t.clientX-look.x)*1.6,(t.clientY-look.y)*1.6);look.x=t.clientX;look.y=t.clientY}}};
+cv.ontouchend=cv.ontouchcancel=e=>{for(const t of e.changedTouches){if(mv&&t.identifier==mv.id)mv=null;if(look&&t.identifier==look.id)look=null}};
+let last=performance.now();
+function loop(now){const dt=Math.min(.05,(now-last)/1000);last=now;requestAnimationFrame(loop);
+ const i=Math.max(0,Math.min(4,Math.floor(-pos.z/40)));
+ if(i!=ch){ch=i;if(i>S.ch){S.ch=i;save()}sc.fog.color.set(C[i][1]);sc.background.set(C[i][1]);sun.color.set(C[i][4])}
+ if(!busy&&!done){let f=(keys.w?1:0)-(keys.s?1:0),r=(keys.d?1:0)-(keys.a?1:0);
+  if(mv){f=Math.max(-1,Math.min(1,(mv.y0-mv.y)/40));r=Math.max(-1,Math.min(1,(mv.x-mv.x0)/40))}
+  const run=keys.shift||(mv&&mv.y0-mv.y>80),sp=run?8:4.5,l=Math.max(1,Math.hypot(f,r)),s=Math.sin(yaw),c=Math.cos(yaw);
+  let x=pos.x+(r*c-f*s)/l*sp*dt,z=pos.z+(-r*s-f*c)/l*sp*dt;
+  x=Math.max(-7.4,Math.min(7.4,x));z=Math.min(-1,z);
+  gates.forEach((g,k)=>{const gz=-(k+1)*40;if(!g.userData.open&&z<gz+1)z=gz+1;if((pos.z-gz)*(z-gz)<=0&&Math.abs(x)>2.6)z=pos.z});
+  for(let k=0;k<4;k++){const w=-k*40-14;if(pos.y<.8&&Math.abs(z-w)<.6){if(mv&&pos.y==0)vy=6;z=pos.z}}
+  if(cols.some(([a,b,q])=>Math.hypot(x-a,z-b)<q)){x=pos.x;z=pos.z}
+  pos.x=x;pos.z=z;
+  if(keys[' ']&&pos.y==0)vy=6;vy-=15*dt;pos.y=Math.max(0,pos.y+vy*dt);
+  if((f||r)&&pos.y==0){bob+=dt*sp*2;const n=Math.floor(bob/Math.PI);if(n!=step){step=n;sound(C[i][5],.25)}}
+  cam.fov+=((run&&(f||r)?82:70)-cam.fov)*.1;cam.updateProjectionMatrix();
+  // warden sweep and sight check
+  const a=Math.sin(now/1400)*1.1;ward.position.x=Math.sin(now/3000)*3;cone.position.set(ward.position.x,.05,ward.position.z);cone.rotation.z=a;
+  const dx=pos.x-ward.position.x,dz=pos.z-ward.position.z,hid=cols.some(([cx,cz])=>{const u=Math.max(0,Math.min(1,((cx-ward.position.x)*dx+(cz-ward.position.z)*dz)/(dx*dx+dz*dz)));return Math.hypot(ward.position.x+dx*u-cx,ward.position.z+dz*u-cz)<1})
+  ;let da=Math.atan2(dx,dz)-a;da=Math.atan2(Math.sin(da),Math.cos(da));
+  if(i==2&&!gates[2].userData.open&&Math.hypot(dx,dz)<9&&Math.abs(da)<.4&&!hid){sound(150,1);pos.set(0,0,-82);held=0;items.forEach(o=>{if(o.type=='stone'&&o.i==2)o.o.visible=true})}}
+ yaw+=(ty-yaw)*.25;pit+=(tp-pit)*.25;
+ cam.position.set(pos.x,1.7+pos.y+Math.sin(bob*2)*.04,pos.z);cam.rotation.set(pit,yaw,0);
+ sun.position.set(6,14,pos.z+6);sun.target.position.set(0,0,pos.z-6);
+ gates.forEach(g=>{if(g.userData.open&&g.position.y>-4)g.position.y-=dt*3});
+ lamp.color.set(held?C[i][4]:0xffc66b);lamp.intensity=1+held*.5;
+ target=find();$('pr').textContent=target?(target.n||{log:'Read log',stone:'Take stone',ped:held?'Place stone':'An empty pedestal',fire:'Light brazier',npc:'Speak'}[target.type])+' (E or tap)':'';
+ $('gl').textContent=C[i][0]+': '+(gates[i].userData.open&&i<4?'The gate is open. Head for the spire.':C[i][6])+(held?' Stones held: '+held:'');
+ R.render(sc,cam)}
+say('Water closes over the last of Aurel. Ahead, the spire still shines. Find the stone on your right and open the gate. Move with WASD, sprint with Shift, jump with Space, look with the mouse. On touch, drag left to move and right to look.');
+requestAnimationFrame(loop)};
+</script>
+</body></html>
